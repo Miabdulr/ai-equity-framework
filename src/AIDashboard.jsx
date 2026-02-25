@@ -312,8 +312,24 @@ export default function AIDashboard() {
     { id: "weights", label: "Methodology" },
   ];
 
-  // ========== ADD COMPANY MODAL ==========
+  // ========== ADD COMPANY MODAL — AI-POWERED AUTO-SCORING ==========
+  /*
+   * How this works:
+   * 1. You type a ticker (e.g., "AAPL")
+   * 2. Click "Research with AI" — this calls the Anthropic API with web search
+   * 3. Claude researches the company in real-time and returns:
+   *    - Company name, sector, market cap
+   *    - AI threat category
+   *    - All 10 factor scores with reasoning
+   *    - An investment thesis
+   * 4. You review the AI-generated scores (adjust sliders if you disagree)
+   * 5. Click "Save to Dashboard" to insert into Supabase
+   *
+   * The AI prompt is specifically designed to score companies through
+   * the lens of AI disruption risk and opportunity — not generic analysis.
+   */
   const AddCompanyForm = () => {
+    const [tickerInput, setTickerInput] = useState("");
     const [form, setForm] = useState({
       ticker: "", name: "", sector: "", market_cap_b: "",
       ai_threat_category: "HIGH_DISRUPTION", thesis: "",
@@ -323,9 +339,144 @@ export default function AIDashboard() {
       gross_margin_durability: 5, switching_costs: 5,
       data_moat_strength: 5, ai_leverage_potential: 5,
     });
+    const [researching, setResearching] = useState(false);
+    const [researched, setResearched] = useState(false);
+    const [aiReasoning, setAiReasoning] = useState({});
     const [submitting, setSubmitting] = useState(false);
     const [submitError, setSubmitError] = useState(null);
+    const [statusMsg, setStatusMsg] = useState("");
 
+    /*
+     * handleAIResearch — Calls the Anthropic API to auto-score a company.
+     * Uses web_search tool so Claude can look up real-time financials,
+     * business model details, and competitive dynamics.
+     */
+    const handleAIResearch = async () => {
+      if (!tickerInput.trim()) {
+        setSubmitError("Enter a ticker symbol first.");
+        return;
+      }
+      setResearching(true);
+      setSubmitError(null);
+      setStatusMsg("Researching " + tickerInput.toUpperCase() + " with AI + web search...");
+
+      /* 
+       * This is the prompt that tells Claude exactly how to analyze the company.
+       * It's structured to return JSON so we can parse it programmatically.
+       * The scoring criteria match our framework's 10 factors exactly.
+       */
+      const analysisPrompt = `You are a hedge-fund equity research analyst specializing in AI disruption analysis.
+
+Research the public company with ticker "${tickerInput.toUpperCase()}" and score it on the following 10 factors for AI disruption risk and opportunity. Use web search to find current information about the company's business model, financials, competitive position, and AI exposure.
+
+SCORING FACTORS (each 1-10):
+
+RISK FACTORS (higher = MORE risk/vulnerability):
+1. ai_substitution_probability: Can AI/LLMs replace their core product or service? (1=impossible to replace, 10=easily replaced by AI)
+2. revenue_concentration_risk: Is revenue concentrated in segments vulnerable to AI disruption? (1=highly diversified, 10=concentrated in vulnerable area)
+3. labor_intensity_vs_automation: How labor-heavy is the cost structure? (1=very asset-light/automated, 10=extremely labor-dependent)
+4. customer_concentration: Are they dependent on a few large customers? (1=thousands of diversified customers, 10=top 3 clients are >50% revenue)
+5. regulatory_risk: Does regulation hurt or protect them in the AI era? (1=regulation is a strong moat, 10=regulation is a major risk)
+6. capex_intensity: How capital-intensive is the business? (1=very asset-light, 10=massive ongoing capex requirements)
+
+STRENGTH FACTORS (higher = STRONGER/better):
+7. gross_margin_durability: How defensible are their margins? (1=thin/eroding margins, 10=very durable high margins)
+8. switching_costs: How hard is it for customers to leave? (1=trivial to switch, 10=deeply embedded/years to replace)
+9. data_moat_strength: Do they have proprietary, hard-to-replicate data? (1=no data advantage, 10=massive compounding data moat)
+10. ai_leverage_potential: Can they USE AI to become more valuable? (1=AI doesn't help them, 10=AI massively amplifies their business)
+
+Also determine:
+- Company full name
+- Sector/industry
+- Approximate market cap in billions USD
+- AI threat category: one of HIGH_DISRUPTION, MODERATE_AUGMENTATION, AI_PRODUCTIVITY_WINNERS, or AI_INFRASTRUCTURE
+- A 2-3 sentence investment thesis focused on AI disruption risk/opportunity
+
+Respond with ONLY a JSON object, no markdown, no backticks, no preamble:
+{
+  "name": "Company Name",
+  "sector": "Industry Sector",
+  "market_cap_b": 100.0,
+  "ai_threat_category": "CATEGORY_KEY",
+  "thesis": "2-3 sentence thesis...",
+  "scores": {
+    "ai_substitution_probability": { "score": 5, "reasoning": "1 sentence why" },
+    "revenue_concentration_risk": { "score": 5, "reasoning": "1 sentence why" },
+    "labor_intensity_vs_automation": { "score": 5, "reasoning": "1 sentence why" },
+    "customer_concentration": { "score": 5, "reasoning": "1 sentence why" },
+    "regulatory_risk": { "score": 5, "reasoning": "1 sentence why" },
+    "capex_intensity": { "score": 5, "reasoning": "1 sentence why" },
+    "gross_margin_durability": { "score": 5, "reasoning": "1 sentence why" },
+    "switching_costs": { "score": 5, "reasoning": "1 sentence why" },
+    "data_moat_strength": { "score": 5, "reasoning": "1 sentence why" },
+    "ai_leverage_potential": { "score": 5, "reasoning": "1 sentence why" }
+  }
+}`;
+
+      try {
+        /*
+         * Call the Anthropic API with web_search enabled.
+         * Claude will search the web for real-time info about the company,
+         * then analyze it through our AI disruption framework lens.
+         */
+        const response = await fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: "claude-sonnet-4-20250514",
+            max_tokens: 1000,
+            tools: [{ type: "web_search_20250305", name: "web_search" }],
+            messages: [{ role: "user", content: analysisPrompt }],
+          }),
+        });
+
+        const data = await response.json();
+
+        /* 
+         * Extract the text response from Claude's content blocks.
+         * The response may contain multiple blocks (text + tool_use for web search),
+         * so we filter for text blocks and join them.
+         */
+        const textContent = data.content
+          ?.filter(block => block.type === "text")
+          ?.map(block => block.text)
+          ?.join("") || "";
+
+        /* Clean up and parse the JSON response */
+        const cleaned = textContent.replace(/```json|```/g, "").trim();
+        const parsed = JSON.parse(cleaned);
+
+        /* Populate the form with AI-generated data */
+        const reasoning = {};
+        const newForm = {
+          ticker: tickerInput.toUpperCase(),
+          name: parsed.name || "",
+          sector: parsed.sector || "",
+          market_cap_b: parsed.market_cap_b || "",
+          ai_threat_category: parsed.ai_threat_category || "HIGH_DISRUPTION",
+          thesis: parsed.thesis || "",
+        };
+
+        /* Extract each factor's score and reasoning */
+        Object.entries(parsed.scores || {}).forEach(([key, val]) => {
+          const score = Math.max(1, Math.min(10, val.score || 5));
+          newForm[key] = score;
+          reasoning[key] = val.reasoning || "";
+        });
+
+        setForm(prev => ({ ...prev, ...newForm }));
+        setAiReasoning(reasoning);
+        setResearched(true);
+        setStatusMsg("");
+      } catch (err) {
+        setSubmitError("AI research failed: " + err.message + ". You can still fill in scores manually.");
+        setStatusMsg("");
+      } finally {
+        setResearching(false);
+      }
+    };
+
+    /* handleSubmit — Save the (AI-generated or manually adjusted) scores to Supabase */
     const handleSubmit = async () => {
       if (!form.ticker || !form.name || !form.sector) {
         setSubmitError("Ticker, name, and sector are required.");
@@ -388,70 +539,171 @@ export default function AIDashboard() {
       }} onClick={() => setAddModalOpen(false)}>
         <div onClick={e => e.stopPropagation()} style={{
           background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12,
-          padding: 28, width: 580, maxHeight: "85vh", overflowY: "auto",
+          padding: 28, width: 620, maxHeight: "88vh", overflowY: "auto",
         }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
-            <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: C.text }}>Add Company to Screen</h3>
+            <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: C.text }}>
+              {researched ? "Review AI Analysis" : "Add Company to Screen"}
+            </h3>
             <button onClick={() => setAddModalOpen(false)} style={{ background: "none", border: "none", color: C.textDim, fontSize: 18, cursor: "pointer" }}>✕</button>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: 10, marginBottom: 16 }}>
-            <div>
-              <label style={{ fontSize: 10, color: C.textDim, textTransform: "uppercase", letterSpacing: "0.1em" }}>Ticker*</label>
-              <input style={inputStyle} value={form.ticker} onChange={e => setForm(p => ({ ...p, ticker: e.target.value }))} placeholder="AAPL" />
-            </div>
-            <div>
-              <label style={{ fontSize: 10, color: C.textDim, textTransform: "uppercase", letterSpacing: "0.1em" }}>Company Name*</label>
-              <input style={inputStyle} value={form.name} onChange={e => setForm(p => ({ ...p, name: e.target.value }))} placeholder="Apple Inc" />
-            </div>
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 10, marginBottom: 16 }}>
-            <div>
-              <label style={{ fontSize: 10, color: C.textDim, textTransform: "uppercase", letterSpacing: "0.1em" }}>Sector*</label>
-              <input style={inputStyle} value={form.sector} onChange={e => setForm(p => ({ ...p, sector: e.target.value }))} placeholder="Consumer Electronics" />
-            </div>
-            <div>
-              <label style={{ fontSize: 10, color: C.textDim, textTransform: "uppercase", letterSpacing: "0.1em" }}>Market Cap ($B)</label>
-              <input style={inputStyle} type="number" value={form.market_cap_b} onChange={e => setForm(p => ({ ...p, market_cap_b: e.target.value }))} placeholder="3000" />
-            </div>
-          </div>
-          <div style={{ marginBottom: 16 }}>
-            <label style={{ fontSize: 10, color: C.textDim, textTransform: "uppercase", letterSpacing: "0.1em" }}>AI Threat Category</label>
-            <select style={{ ...inputStyle, cursor: "pointer" }} value={form.ai_threat_category} onChange={e => setForm(p => ({ ...p, ai_threat_category: e.target.value }))}>
-              {Object.entries(categories).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
-            </select>
-          </div>
-          <div style={{ marginBottom: 20 }}>
-            <label style={{ fontSize: 10, color: C.textDim, textTransform: "uppercase", letterSpacing: "0.1em" }}>Investment Thesis</label>
-            <textarea style={{ ...inputStyle, height: 60, resize: "vertical", fontFamily: "var(--body)" }} value={form.thesis} onChange={e => setForm(p => ({ ...p, thesis: e.target.value }))} placeholder="Why is this company a short/long candidate?" />
-          </div>
+          {/* ===== STEP 1: Enter ticker and run AI research ===== */}
+          {!researched && (
+            <div style={{ marginBottom: 20 }}>
+              <div style={{ fontSize: 10, fontWeight: 600, color: C.textDim, textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 8 }}>
+                Step 1 — Enter Ticker
+              </div>
+              <div style={{ display: "flex", gap: 10 }}>
+                <input
+                  style={{ ...inputStyle, flex: 1, fontSize: 16, padding: "12px 16px", textTransform: "uppercase" }}
+                  value={tickerInput}
+                  onChange={e => setTickerInput(e.target.value.toUpperCase())}
+                  placeholder="AAPL"
+                  onKeyDown={e => e.key === "Enter" && !researching && handleAIResearch()}
+                  disabled={researching}
+                />
+                <button
+                  onClick={handleAIResearch}
+                  disabled={researching || !tickerInput.trim()}
+                  style={{
+                    padding: "12px 24px", fontSize: 12, fontWeight: 700,
+                    background: researching ? C.border : `linear-gradient(135deg, ${C.indigo}, #a78bfa)`,
+                    color: "#fff", border: "none", borderRadius: 6,
+                    cursor: researching ? "wait" : "pointer",
+                    opacity: !tickerInput.trim() ? 0.4 : 1,
+                    fontFamily: "var(--mono)", letterSpacing: "0.03em",
+                    whiteSpace: "nowrap", minWidth: 180,
+                  }}
+                >
+                  {researching ? "⟳ Researching..." : "⚡ Research with AI"}
+                </button>
+              </div>
 
-          <div style={{ fontSize: 10, fontWeight: 600, color: C.textDim, textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 10 }}>Scoring Factors (1–10)</div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px 20px", marginBottom: 20 }}>
-            {factorFields.map(f => (
-              <div key={f.key}>
-                <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 2 }}>
-                  <span style={{ fontSize: 11, color: f.risk ? `${C.red}aa` : `${C.green}aa` }}>{f.risk ? "⚠ " : "✦ "}{f.label}</span>
-                  <span style={{ fontSize: 12, fontWeight: 700, color: C.text, fontFamily: "var(--mono)" }}>{form[f.key]}</span>
+              {/* Status/loading message */}
+              {statusMsg && (
+                <div style={{
+                  marginTop: 12, padding: "12px 16px", borderRadius: 6,
+                  background: `${C.indigo}10`, border: `1px solid ${C.indigo}20`,
+                  display: "flex", alignItems: "center", gap: 10,
+                }}>
+                  <div style={{
+                    width: 14, height: 14, border: `2px solid ${C.indigo}44`,
+                    borderTopColor: C.indigo, borderRadius: "50%",
+                    animation: "spin 0.8s linear infinite",
+                  }} />
+                  <span style={{ fontSize: 12, color: C.indigo }}>{statusMsg}</span>
                 </div>
-                <input type="range" min={1} max={10} value={form[f.key]}
-                  onChange={e => setForm(p => ({ ...p, [f.key]: Number(e.target.value) }))}
-                  style={{ width: "100%", accentColor: f.risk ? C.red : C.green }}
+              )}
+
+              <p style={{ fontSize: 11, color: C.textDim, marginTop: 12, lineHeight: 1.6 }}>
+                Claude will search the web for real-time data on this company, analyze its business model, 
+                and score all 10 factors through the AI disruption lens. You can adjust any scores before saving.
+              </p>
+            </div>
+          )}
+
+          {/* ===== STEP 2: Review AI-generated analysis ===== */}
+          {researched && (
+            <>
+              {/* Company info (auto-filled, editable) */}
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: 10, marginBottom: 12 }}>
+                <div>
+                  <label style={{ fontSize: 10, color: C.textDim, textTransform: "uppercase", letterSpacing: "0.1em" }}>Ticker</label>
+                  <input style={inputStyle} value={form.ticker} onChange={e => setForm(p => ({ ...p, ticker: e.target.value }))} />
+                </div>
+                <div>
+                  <label style={{ fontSize: 10, color: C.textDim, textTransform: "uppercase", letterSpacing: "0.1em" }}>Company Name</label>
+                  <input style={inputStyle} value={form.name} onChange={e => setForm(p => ({ ...p, name: e.target.value }))} />
+                </div>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 2fr", gap: 10, marginBottom: 12 }}>
+                <div>
+                  <label style={{ fontSize: 10, color: C.textDim, textTransform: "uppercase", letterSpacing: "0.1em" }}>Sector</label>
+                  <input style={inputStyle} value={form.sector} onChange={e => setForm(p => ({ ...p, sector: e.target.value }))} />
+                </div>
+                <div>
+                  <label style={{ fontSize: 10, color: C.textDim, textTransform: "uppercase", letterSpacing: "0.1em" }}>Mkt Cap ($B)</label>
+                  <input style={inputStyle} type="number" value={form.market_cap_b} onChange={e => setForm(p => ({ ...p, market_cap_b: e.target.value }))} />
+                </div>
+                <div>
+                  <label style={{ fontSize: 10, color: C.textDim, textTransform: "uppercase", letterSpacing: "0.1em" }}>AI Category</label>
+                  <select style={{ ...inputStyle, cursor: "pointer" }} value={form.ai_threat_category} onChange={e => setForm(p => ({ ...p, ai_threat_category: e.target.value }))}>
+                    {Object.entries(categories).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+                  </select>
+                </div>
+              </div>
+
+              {/* Thesis */}
+              <div style={{ marginBottom: 16 }}>
+                <label style={{ fontSize: 10, color: C.textDim, textTransform: "uppercase", letterSpacing: "0.1em" }}>AI-Generated Thesis</label>
+                <textarea
+                  style={{ ...inputStyle, height: 56, resize: "vertical", fontFamily: "var(--body)" }}
+                  value={form.thesis}
+                  onChange={e => setForm(p => ({ ...p, thesis: e.target.value }))}
                 />
               </div>
-            ))}
-          </div>
+
+              {/* Factor scores with AI reasoning */}
+              <div style={{
+                fontSize: 10, fontWeight: 600, color: C.textDim, textTransform: "uppercase",
+                letterSpacing: "0.1em", marginBottom: 10,
+                display: "flex", justifyContent: "space-between", alignItems: "center",
+              }}>
+                <span>AI-Scored Factors — Adjust if you disagree</span>
+                <span style={{ color: C.indigo, fontWeight: 500, textTransform: "none", letterSpacing: 0 }}>⚡ powered by Claude</span>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 16px", marginBottom: 20 }}>
+                {factorFields.map(f => (
+                  <div key={f.key} style={{
+                    padding: "8px 10px", borderRadius: 6,
+                    background: C.bg, border: `1px solid ${C.border}`,
+                  }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 2 }}>
+                      <span style={{ fontSize: 10, color: f.risk ? `${C.red}bb` : `${C.green}bb` }}>
+                        {f.risk ? "⚠ " : "✦ "}{f.label}
+                      </span>
+                      <span style={{ fontSize: 13, fontWeight: 800, color: C.text, fontFamily: "var(--mono)" }}>{form[f.key]}</span>
+                    </div>
+                    <input type="range" min={1} max={10} value={form[f.key]}
+                      onChange={e => setForm(p => ({ ...p, [f.key]: Number(e.target.value) }))}
+                      style={{ width: "100%", accentColor: f.risk ? C.red : C.green }}
+                    />
+                    {/* Show AI's reasoning for this score */}
+                    {aiReasoning[f.key] && (
+                      <div style={{ fontSize: 10, color: C.textMuted, marginTop: 4, lineHeight: 1.45, fontStyle: "italic" }}>
+                        {aiReasoning[f.key]}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
 
           {submitError && <div style={{ fontSize: 12, color: C.red, marginBottom: 12, padding: "8px 12px", background: C.redBg, borderRadius: 6 }}>{submitError}</div>}
 
-          <button onClick={handleSubmit} disabled={submitting} style={{
-            width: "100%", padding: "12px", fontSize: 13, fontWeight: 700,
-            background: C.indigo, color: "#fff", border: "none", borderRadius: 8,
-            cursor: submitting ? "wait" : "pointer", opacity: submitting ? 0.6 : 1,
-            letterSpacing: "0.03em", fontFamily: "var(--mono)",
-          }}>
-            {submitting ? "Saving to Supabase..." : "Add Company & Calculate Score"}
-          </button>
+          {/* Save button — only shown after AI research completes */}
+          {researched && (
+            <div style={{ display: "flex", gap: 10 }}>
+              <button onClick={() => { setResearched(false); setTickerInput(""); setAiReasoning({}); }} style={{
+                padding: "12px 20px", fontSize: 12, fontWeight: 600,
+                background: "transparent", color: C.textMuted,
+                border: `1px solid ${C.border}`, borderRadius: 8, cursor: "pointer",
+                fontFamily: "var(--mono)",
+              }}>
+                ← Research Another
+              </button>
+              <button onClick={handleSubmit} disabled={submitting} style={{
+                flex: 1, padding: "12px", fontSize: 13, fontWeight: 700,
+                background: C.green, color: "#fff", border: "none", borderRadius: 8,
+                cursor: submitting ? "wait" : "pointer", opacity: submitting ? 0.6 : 1,
+                letterSpacing: "0.03em", fontFamily: "var(--mono)",
+              }}>
+                {submitting ? "Saving to Supabase..." : "✓ Save to Dashboard"}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
