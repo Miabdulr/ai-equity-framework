@@ -365,86 +365,30 @@ export default function AIDashboard() {
        * It's structured to return JSON so we can parse it programmatically.
        * The scoring criteria match our framework's 10 factors exactly.
        */
-      const analysisPrompt = `You are a hedge-fund equity research analyst specializing in AI disruption analysis.
-
-Research the public company with ticker "${tickerInput.toUpperCase()}" and score it on the following 10 factors for AI disruption risk and opportunity. Use web search to find current information about the company's business model, financials, competitive position, and AI exposure.
-
-SCORING FACTORS (each 1-10):
-
-RISK FACTORS (higher = MORE risk/vulnerability):
-1. ai_substitution_probability: Can AI/LLMs replace their core product or service? (1=impossible to replace, 10=easily replaced by AI)
-2. revenue_concentration_risk: Is revenue concentrated in segments vulnerable to AI disruption? (1=highly diversified, 10=concentrated in vulnerable area)
-3. labor_intensity_vs_automation: How labor-heavy is the cost structure? (1=very asset-light/automated, 10=extremely labor-dependent)
-4. customer_concentration: Are they dependent on a few large customers? (1=thousands of diversified customers, 10=top 3 clients are >50% revenue)
-5. regulatory_risk: Does regulation hurt or protect them in the AI era? (1=regulation is a strong moat, 10=regulation is a major risk)
-6. capex_intensity: How capital-intensive is the business? (1=very asset-light, 10=massive ongoing capex requirements)
-
-STRENGTH FACTORS (higher = STRONGER/better):
-7. gross_margin_durability: How defensible are their margins? (1=thin/eroding margins, 10=very durable high margins)
-8. switching_costs: How hard is it for customers to leave? (1=trivial to switch, 10=deeply embedded/years to replace)
-9. data_moat_strength: Do they have proprietary, hard-to-replicate data? (1=no data advantage, 10=massive compounding data moat)
-10. ai_leverage_potential: Can they USE AI to become more valuable? (1=AI doesn't help them, 10=AI massively amplifies their business)
-
-Also determine:
-- Company full name
-- Sector/industry
-- Approximate market cap in billions USD
-- AI threat category: one of HIGH_DISRUPTION, MODERATE_AUGMENTATION, AI_PRODUCTIVITY_WINNERS, or AI_INFRASTRUCTURE
-- A 2-3 sentence investment thesis focused on AI disruption risk/opportunity
-
-Respond with ONLY a JSON object, no markdown, no backticks, no preamble:
-{
-  "name": "Company Name",
-  "sector": "Industry Sector",
-  "market_cap_b": 100.0,
-  "ai_threat_category": "CATEGORY_KEY",
-  "thesis": "2-3 sentence thesis...",
-  "scores": {
-    "ai_substitution_probability": { "score": 5, "reasoning": "1 sentence why" },
-    "revenue_concentration_risk": { "score": 5, "reasoning": "1 sentence why" },
-    "labor_intensity_vs_automation": { "score": 5, "reasoning": "1 sentence why" },
-    "customer_concentration": { "score": 5, "reasoning": "1 sentence why" },
-    "regulatory_risk": { "score": 5, "reasoning": "1 sentence why" },
-    "capex_intensity": { "score": 5, "reasoning": "1 sentence why" },
-    "gross_margin_durability": { "score": 5, "reasoning": "1 sentence why" },
-    "switching_costs": { "score": 5, "reasoning": "1 sentence why" },
-    "data_moat_strength": { "score": 5, "reasoning": "1 sentence why" },
-    "ai_leverage_potential": { "score": 5, "reasoning": "1 sentence why" }
-  }
-}`;
-
       try {
         /*
-         * Call the Anthropic API with web_search enabled.
-         * Claude will search the web for real-time info about the company,
-         * then analyze it through our AI disruption framework lens.
+         * Call our Supabase Edge Function (ai-research), which proxies to Claude.
+         * This avoids CORS issues — the browser calls Supabase, Supabase calls Anthropic.
+         * The Edge Function handles web search, scoring, and returns structured JSON.
          */
-        const response = await fetch("https://api.anthropic.com/v1/messages", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            model: "claude-sonnet-4-20250514",
-            max_tokens: 1000,
-            tools: [{ type: "web_search_20250305", name: "web_search" }],
-            messages: [{ role: "user", content: analysisPrompt }],
-          }),
-        });
+        const response = await fetch(
+          `${SUPABASE_URL}/functions/v1/ai-research`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${SUPABASE_KEY}`,
+            },
+            body: JSON.stringify({ ticker: tickerInput.toUpperCase() }),
+          }
+        );
 
-        const data = await response.json();
+        const parsed = await response.json();
 
-        /* 
-         * Extract the text response from Claude's content blocks.
-         * The response may contain multiple blocks (text + tool_use for web search),
-         * so we filter for text blocks and join them.
-         */
-        const textContent = data.content
-          ?.filter(block => block.type === "text")
-          ?.map(block => block.text)
-          ?.join("") || "";
-
-        /* Clean up and parse the JSON response */
-        const cleaned = textContent.replace(/```json|```/g, "").trim();
-        const parsed = JSON.parse(cleaned);
+        /* Check if the Edge Function returned an error */
+        if (parsed.error) {
+          throw new Error(parsed.error);
+        }
 
         /* Populate the form with AI-generated data */
         const reasoning = {};
